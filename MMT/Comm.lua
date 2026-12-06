@@ -453,10 +453,20 @@ end
 ---------------------------------------------------------------------------
 -- Sending
 ---------------------------------------------------------------------------
+-- (the bare first name only when no other team member has it: "Bob Crasher"
+-- and "Bob Builder" would both match "Bob")
+local function FirstNameUnique(key)
+    local first = ns.NormKey(ns.RealFirst(key))
+    for other in pairs(ns.db.team) do
+        if other ~= key and ns.NormKey(ns.RealFirst(other)) == first then return false end
+    end
+    return true
+end
 local function UnitInGroupByKey(key)
     local name = ns.RealName(key)
-    return UnitInParty(name) or UnitInRaid(name)
-        or UnitInParty(ns.RealFirst(key)) or UnitInRaid(ns.RealFirst(key))
+    if UnitInParty(name) or UnitInRaid(name) then return true end
+    if not FirstNameUnique(key) then return ns.UnitForMember(key) ~= nil end
+    return UnitInParty(ns.RealFirst(key)) or UnitInRaid(ns.RealFirst(key))
 end
 
 ---------------------------------------------------------------------------

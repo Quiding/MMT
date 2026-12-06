@@ -191,20 +191,60 @@ end
 ---------------------------------------------------------------------------
 -- 1. Set the loot method
 ---------------------------------------------------------------------------
--- name the game accepts for a group member (as the group frames show it)
-local function GroupName(key)
-    if MMT.IsSelf(key) then return (UnitName("player")) end
-    local unit = MMT.UnitForMember(key)
-    return unit and GetUnitName(unit, true) or nil
+-- Names the game may take for a group member, best first. Characters here have
+-- a first and a last name, and two of them can share the first name ("Bob
+-- Crasher", "Bob Builder"): the bare first name ("Bob", what UnitName gives) is
+-- then taken by the game as the first "Bob" it finds. So the full name comes
+-- first, then the unit ("player" / "party2"), then the group frame spelling;
+-- ApplyLootSettings checks who became master looter and tries the next one.
+local function GroupNames(key)
+    local list, seen = {}, {}
+    local function Add(n) if n and n ~= "" and not seen[n] and not MMT.IsSecret(n) then seen[n] = true list[#list + 1] = n end end
+    local unit = MMT.IsSelf(key) and "player" or MMT.UnitForMember(key)
+    if not unit then return list, nil end
+    Add(MMT.RealName(key))
+    Add(unit)
+    Add(GetUnitName(unit, true))
+    return list, unit
 end
 
+-- the master looter: names to try (see GroupNames), its team key and unit
 function mod.MasterLooterName()
     local key = M.db.looter
     if key ~= "LEADER" and MMT.db.team[key] then
-        local name = GroupName(key)
-        if name then return name, key end
+        local names, unit = GroupNames(key)
+        if names[1] then return names[1], key, names, unit end
     end
-    return (UnitName("player")), MMT.PlayerFull()
+    local me = MMT.PlayerFull()
+    local names = GroupNames(me)
+    return names[1] or (UnitName("player")), me, names, "player"
+end
+
+-- is unit the master looter the game has now?
+local function LooterIs(unit)
+    local m, partyIndex, raidIndex = mod.GetMethod()
+    if m ~= "master" or not unit then return false end
+    if raidIndex and raidIndex > 0 then return UnitIsUnit("raid" .. raidIndex, unit) end
+    if partyIndex == 0 then return UnitIsUnit(unit, "player") end
+    return partyIndex and partyIndex > 0 and UnitIsUnit("party" .. partyIndex, unit) or false
+end
+
+-- set master loot to the first name the game gives to the right character
+local function SetMaster(names, unit, i)
+    i = i or 1
+    local name = names[i]
+    if not name then
+        M:Debug("master looter: none of %s became master looter", table.concat(names, " / "))
+        return
+    end
+    local ok, err = SetMethod("master", name)
+    M:Debug("SetLootMethod(master, %s) -> %s %s", tostring(name), tostring(ok), tostring(err or ""))
+    if not names[i + 1] then return end
+    C_Timer.After(1.5, function()
+        if not IsLeader() or LooterIs(unit) or mod.WantedMethod() ~= "master" then return end
+        M:Debug("master looter: %s went to someone else, trying %s", tostring(name), tostring(names[i + 1]))
+        SetMaster(names, unit, i + 1)
+    end)
 end
 
 -- a player in the group who isn't in the team list
@@ -247,14 +287,18 @@ function mod.ApplyLootSettings(force)
     local method = mod.WantedMethod()
     local cfg = setmetatable({ method = method, threshold = mod.WantedThreshold(method) }, { __index = M.db })
     local current, partyIndex = mod.GetMethod()
-    local masterName, masterKey = nil, nil
-    if cfg.method == "master" then masterName, masterKey = mod.MasterLooterName() end
+    local masterName, masterKey, masterNames, masterUnit = nil, nil, nil, nil
+    if cfg.method == "master" then masterName, masterKey, masterNames, masterUnit = mod.MasterLooterName() end
     local changed = false
-    local wrongLooter = cfg.method == "master" and current == "master"
-        and (MMT.IsSelf(masterKey) ~= (partyIndex == 0))
+    -- the right character, not only "me or not me": two can share a first name
+    local wrongLooter = cfg.method == "master" and current == "master" and not LooterIs(masterUnit)
     if force or current ~= cfg.method or wrongLooter then
-        local ok, err = SetMethod(cfg.method, masterName)
-        M:Debug("SetLootMethod(%s, %s) -> %s %s", cfg.method, tostring(masterName), tostring(ok), tostring(err or ""))
+        if cfg.method == "master" and masterNames and masterNames[1] then
+            SetMaster(masterNames, masterUnit)
+        else
+            local ok, err = SetMethod(cfg.method, masterName)
+            M:Debug("SetLootMethod(%s, %s) -> %s %s", cfg.method, tostring(masterName), tostring(ok), tostring(err or ""))
+        end
         changed = true
     end
     if cfg.method ~= "freeforall" and (force or mod.GetThreshold() ~= cfg.threshold) then
