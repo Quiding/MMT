@@ -219,14 +219,17 @@ end
 mod.BossLootRemember = Remember
 
 -- loot left for me on any of the boss's corpses? true / false / nil (can't tell)
+-- (CanLootUnit: hasLoot = the corpse still has loot for anyone, canLoot = I may take it - with
+-- group loot a corpse keeps loot the others can't take)
 local function LootLeft(rec)
     if type(CanLootUnit) ~= "function" then return nil end
     local any, known = false, false
     for guid in pairs(rec.guids) do
-        local ok, hasLoot = pcall(CanLootUnit, guid)
+        local ok, hasLoot, canLoot = pcall(CanLootUnit, guid)
         if ok and hasLoot ~= nil and not MMT.IsSecret(hasLoot) then
             known = true
-            if hasLoot then any = true end
+            if canLoot ~= nil and MMT.IsSecret(canLoot) then canLoot = nil end
+            if hasLoot and canLoot ~= false then any = true end
         end
     end
     if not known then return nil end
@@ -237,12 +240,13 @@ local OnReport   -- (below)
 
 local function SendState(boss, rec)
     local left = LootLeft(rec)
-    -- once the game said I have nothing left on it, it stays so: items nobody took become
-    -- free for all a few minutes later and would show the whole team as not looted again
-    if left == false then rec.looted = true elseif left and rec.looted then left = false end
     -- no corpse known (the game hid the boss, the loot window was emptied at once): a Real boss
     -- still owes me today's Real until I get it (as Nova Instance Tracker counts it)
     if left == nil and rec.enc and REAL_BOSSES[rec.enc] then left = ExpectReal(rec) end
+    -- once I have looted it (the game said nothing is left for me, or I closed its loot window),
+    -- it stays so: items nobody took become free for all a few minutes later and would show
+    -- the whole team as not looted again
+    if left == false then rec.looted = true elseif left and rec.looted then left = false end
     if left == nil then return end
     local flags = rec.flags                       -- (what my loot window showed)
     if flags == nil then flags = ExpectReal(rec) and "R" or "" end   -- (not opened yet: a Real boss gives me one)
@@ -301,13 +305,16 @@ local function Known(guid)
 end
 mod.BossLootKnown = Known
 
+local inWindow = {}   -- [rec] = true: the boss corpses in the open loot window
 local function ScanLoot()
     if not next(mine) or not GetNumLootItems then return end
     local n = Safe(GetNumLootItems) or 0
-    local seen = {}     -- [rec] = { real, quest }
+    local seen = {}     -- [rec] = { real, quest, n = slots I can take }
     local readable = false
     for i = 1, n do
         local name, quest = Slot(i)
+        local okI, _, _, _, _, _, locked = pcall(GetLootSlotInfo, i)   -- (locked: being rolled for, or not mine)
+        local mineToTake = not (okI and locked and not MMT.IsSecret(locked))
         local real = type(name) == "string" and name:lower():find(REAL, 1, true) ~= nil
         local src = GetLootSourceInfo and { pcall(GetLootSourceInfo, i) } or {}
         for s = 2, #src, 2 do
@@ -335,12 +342,15 @@ local function ScanLoot()
                         seen[rec] = f
                         f.real = f.real or real
                         f.quest = f.quest or quest
+                        f.n = (f.n or 0) + (mineToTake and 1 or 0)
                     end
                 end
             end
         end
     end
     if not readable and Pending() then Trace("loot window (%d slots), but its source can't be read", n) end
+    for rec in pairs(seen) do inWindow[rec] = true end
+    for rec in pairs(inWindow) do rec.slotsLeft = seen[rec] and seen[rec].n or 0 end
     for rec, f in pairs(seen) do
         local flags = (f.real and "R" or "") .. (f.quest and "Q" or "")
         if f.real and not (rec.flags or ""):find("R") then bls.reals = bls.reals + 1 end
@@ -467,7 +477,18 @@ M:On("CURRENCY_DISPLAY_UPDATE", function(...) if next(mine) then pcall(OnCurrenc
 M:On("LOOT_READY", function() if next(mine) then pcall(ScanLoot) end end)
 M:On("LOOT_OPENED", function() if next(mine) then pcall(ScanLoot) end end)
 M:On("LOOT_SLOT_CLEARED", function() if next(mine) then pcall(ScanLoot) end end)
-M:On("LOOT_CLOSED", function() if next(mine) then C_Timer.After(0.5, CheckMine) end end)
+M:On("LOOT_CLOSED", function()
+    if not next(mine) then return end
+    -- its loot window closed with nothing left in it I could take: I have looted that boss
+    for rec in pairs(inWindow) do
+        if (rec.slotsLeft or 0) == 0 and not rec.looted then
+            rec.looted = true
+            for boss, r in pairs(mine) do if r == rec then Trace("%s: my loot window closed empty - looted", boss) end end
+        end
+        inWindow[rec] = nil
+    end
+    C_Timer.After(0.5, CheckMine)
+end)
 
 ---------------------------------------------------------------------------
 -- The reminder (on the leader, or everyone)
@@ -584,6 +605,20 @@ OnReport = function(key, _, body)
     end
     if mod.BossLootWindow then pcall(mod.BossLootWindow.Update, boss, k, hadReal[boss]) end   -- (BossLootWindow.lua)
 end
+
+-- MMT Loot Distribution 1.8 and newer has this reminder itself: this part steps aside
+local function InLootDistribution()
+    local isLoaded = C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
+    local meta = C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata
+    if type(isLoaded) ~= "function" or type(meta) ~= "function" then return false end
+    local ok, loaded = pcall(isLoaded, "MMT_LootDistribution")
+    if not ok or not loaded then return false end
+    local ok2, v = pcall(meta, "MMT_LootDistribution", "Version")
+    local major, minor = tostring(ok2 and v or ""):match("^(%d+)%.(%d+)")
+    major, minor = tonumber(major), tonumber(minor)
+    return major ~= nil and (major > 1 or major == 1 and minor >= 8)
+end
+mod.BossLootInLootDistribution = InLootDistribution
 
 -- the team's messages
 local TAGS = { BLK = OnReport, BLG = OnGuids,
