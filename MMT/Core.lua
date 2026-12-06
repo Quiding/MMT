@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 _G.MMT = ns
 ns.title = "MMT"
-ns.version = "1.4.2"
+ns.version = "1.4.3"
 ns.prefix = "MMT"
 ns.LOGO = "Interface\\AddOns\\MMT\\Media\\Logo"   -- the MMT mark (Media/Logo.tga)
 ns.ICON = "Interface\\AddOns\\MMT\\Media\\Icon"   -- the mark on a dark tile (Media/Icon.tga)
@@ -546,6 +546,16 @@ local hufSpecs = {}   -- [id] = the spec registered (ns.HUFScaleGrips adds to it
 function ns.HUFMover(id, label, frame, save, shown, page, get, set, preview)
     local H = _G.HUF
     if type(H) ~= "table" or type(H.RegisterMover) ~= "function" then return false end
+    -- a team window (TeamWindows.lua): the box only where the window shows
+    if ns.IsTeamWindow and ns.IsTeamWindow(id) then
+        local own = shown
+        shown = function()
+            if not ns.ShowHere(id) then return false end
+            if own then return own() end
+            local f = type(frame) == "function" and frame() or frame
+            return f and f:IsShown() or false
+        end
+    end
     local spec = {
         label = "MMT " .. label, frame = frame, save = save, shown = shown,
         settings = page and function() ns.ToggleConfig(page) end,
