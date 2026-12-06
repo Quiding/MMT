@@ -119,7 +119,7 @@ function MMT_ExampleHello() if M.enabled then MMT.Print("Hello!") end end
 -- (FTL page: every client / lead client only, exceptions behind the gear).
 MMT.TeamWindow("example", "Example window")   -- id, name in the list
 local function Wanted() return M.enabled and MMT.ShowHere("example") end
-M:Listen("LEAD_CHANGED", function() --[[ show or hide: Wanted() ]] end)
+M:Listen("LEAD_CHANGED", function() local show = Wanted() end)   -- show or hide the window
 
 -- Useful core functions: MMT.Print, M:Debug, MMT.SortedMembers(),
 -- MMT.IsOnline(key), MMT.IsSelf(key), MMT.PlayerFull(),
